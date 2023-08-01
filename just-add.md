@@ -129,3 +129,54 @@ public class ExcelReader {
         }
     }
 }
+---------------------------
+
+
+public String upload(MultipartFile file, Integer numberOfSheet, Integer columnNumber, Object search) throws IOException, OpenXML4JException, SAXException {
+        try (InputStream inputStream = file.getInputStream()) {
+            OPCPackage opcPackage = OPCPackage.open(inputStream);
+            XSSFReader xssfReader = new XSSFReader(opcPackage);
+            SharedStringsTable sharedStringsTable = xssfReader.getSharedStringsTable();
+
+            if (numberOfSheet == null || numberOfSheet < 0) {
+                numberOfSheet = xssfReader.getSheetCount();
+            }
+
+            // Create the filter logic and set up the event handler
+            XSSFSheetXMLHandler.SheetContentsHandler sheetContentsHandler = new MySheetContentsHandler(columnNumber, search);
+
+            XMLReader xmlReader = SAXHelper.newXMLReader();
+            xmlReader.setContentHandler(new XSSFSheetXMLHandler(xssfReader.getStylesTable(), sharedStringsTable, sheetContentsHandler, false));
+
+            // Process the sheets concurrently using CompletableFuture
+            CompletableFuture<?>[] futures = new CompletableFuture[numberOfSheet];
+            for (int i = 0; i < numberOfSheet; i++) {
+                InputStream sheetInputStream = xssfReader.getSheet("rId" + (i + 1));
+                InputSource sheetSource = new InputSource(sheetInputStream);
+                futures[i] = CompletableFuture.runAsync(() -> {
+                    try {
+                        xmlReader.parse(sheetSource);
+                    } catch (Exception e) {
+                        e.printStackTrace();
+                    } finally {
+                        try {
+                            sheetInputStream.close();
+                        } catch (IOException e) {
+                            e.printStackTrace();
+                        }
+                    }
+                });
+            }
+
+            // Wait for all tasks to complete
+            try {
+                CompletableFuture.allOf(futures).get();
+            } catch (InterruptedException | ExecutionException e) {
+                e.printStackTrace();
+            }
+
+            opcPackage.close();
+        }
+
+        return "Upload successful!";
+    }
