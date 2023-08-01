@@ -180,3 +180,92 @@ public String upload(MultipartFile file, Integer numberOfSheet, Integer columnNu
 
         return "Upload successful!";
     }
+
+
+
+
+----------new ---- code
+
+import org.apache.poi.openxml4j.exceptions.OpenXML4JException;
+import org.apache.poi.openxml4j.opc.OPCPackage;
+import org.apache.poi.openxml4j.opc.PackagePart;
+import org.apache.poi.ss.usermodel.*;
+import org.apache.poi.xssf.eventusermodel.XSSFSheetXMLHandler;
+import org.apache.poi.xssf.eventusermodel.XSSFReader;
+import org.xml.sax.InputSource;
+import org.xml.sax.SAXException;
+import org.xml.sax.XMLReader;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+
+public class ExcelReader {
+
+    public String upload(MultipartFile file, Integer numberOfSheet, Integer columnNumber, Object search) throws IOException, OpenXML4JException, SAXException {
+        try (InputStream inputStream = file.getInputStream()) {
+            OPCPackage opcPackage = OPCPackage.open(inputStream);
+            XSSFReader xssfReader = new XSSFReader(opcPackage);
+            SharedStringsTable sharedStringsTable = xssfReader.getSharedStringsTable();
+
+            if (numberOfSheet == null || numberOfSheet < 0) {
+                numberOfSheet = countSheetsInWorkbook(xssfReader);
+            }
+
+            // Create the filter logic and set up the event handler
+            XSSFSheetXMLHandler.SheetContentsHandler sheetContentsHandler = new MySheetContentsHandler(columnNumber, search);
+
+            XMLReader xmlReader = SAXHelper.newXMLReader();
+            xmlReader.setContentHandler(new XSSFSheetXMLHandler(xssfReader.getStylesTable(), sharedStringsTable, sheetContentsHandler, false));
+
+            // Process the sheets concurrently using CompletableFuture
+            CompletableFuture<?>[] futures = new CompletableFuture[numberOfSheet];
+            for (int i = 0; i < numberOfSheet; i++) {
+                InputStream sheetInputStream = xssfReader.getSheet("rId" + (i + 1));
+                InputSource sheetSource = new InputSource(sheetInputStream);
+                futures[i] = CompletableFuture.runAsync(() -> {
+                    try {
+                        xmlReader.parse(sheetSource);
+                    } catch (Exception e) {
+                        e.printStackTrace();
+                    } finally {
+                        try {
+                            sheetInputStream.close();
+                        } catch (IOException e) {
+                            e.printStackTrace();
+                        }
+                    }
+                });
+            }
+
+            // Wait for all tasks to complete
+            try {
+                CompletableFuture.allOf(futures).get();
+            } catch (InterruptedException | ExecutionException e) {
+                e.printStackTrace();
+            }
+
+            opcPackage.close();
+        }
+
+        return "Upload successful!";
+    }
+
+    private int countSheetsInWorkbook(XSSFReader xssfReader) {
+        int count = 0;
+        try {
+            OPCPackage opcPackage = xssfReader.getPackage();
+            for (PackagePart part : opcPackage.getParts()) {
+                if (part.getContentType().equals(ContentTypes.SPREADSHEETML_WORKSHEET)) {
+                    count++;
+                }
+            }
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
+        return count;
+    }
+
+    // ... (rest of the code remains the same)
+}
