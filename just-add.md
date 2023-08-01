@@ -1,0 +1,131 @@
+import org.apache.poi.openxml4j.exceptions.OpenXML4JException;
+import org.apache.poi.openxml4j.opc.OPCPackage;
+import org.apache.poi.ss.usermodel.*;
+import org.apache.poi.xssf.eventusermodel.XSSFSheetXMLHandler;
+import org.apache.poi.xssf.eventusermodel.XSSFReader;
+import org.apache.poi.xssf.model.SharedStringsTable;
+import org.xml.sax.InputSource;
+import org.xml.sax.SAXException;
+
+import java.io.IOException;
+import java.io.InputStream;
+
+public class ExcelReader {
+
+    public String upload(MultipartFile file, Integer numberOfSheet, Integer columnNumber, Object search) throws IOException, OpenXML4JException, SAXException {
+        try (InputStream inputStream = file.getInputStream()) {
+            OPCPackage opcPackage = OPCPackage.open(inputStream);
+            XSSFReader xssfReader = new XSSFReader(opcPackage);
+            SharedStringsTable sharedStringsTable = xssfReader.getSharedStringsTable();
+
+            if (numberOfSheet == null || numberOfSheet < 0) {
+                numberOfSheet = xssfReader.getSheetCount();
+            }
+
+            // Create the filter logic and set up the event handler
+            XSSFSheetXMLHandler.SheetContentsHandler sheetContentsHandler = new MySheetContentsHandler(columnNumber, search);
+
+            XMLReader xmlReader = SAXHelper.newXMLReader();
+            xmlReader.setContentHandler(new XSSFSheetXMLHandler(xssfReader.getStylesTable(), sharedStringsTable, sheetContentsHandler, false));
+
+            // Process the sheets concurrently using multithreading
+            ExecutorService executor = Executors.newFixedThreadPool(Runtime.getRuntime().availableProcessors());
+            List<Future<Void>> futures = new ArrayList<>();
+
+            for (int i = 0; i < numberOfSheet; i++) {
+                InputStream sheetInputStream = xssfReader.getSheet("rId" + (i + 1));
+                InputSource sheetSource = new InputSource(sheetInputStream);
+                futures.add(executor.submit(() -> {
+                    try {
+                        xmlReader.parse(sheetSource);
+                    } catch (Exception e) {
+                        e.printStackTrace();
+                    } finally {
+                        sheetInputStream.close();
+                    }
+                    return null;
+                }));
+            }
+
+            // Wait for all tasks to complete
+            for (Future<Void> future : futures) {
+                try {
+                    future.get();
+                } catch (InterruptedException | ExecutionException e) {
+                    e.printStackTrace();
+                }
+            }
+
+            executor.shutdown();
+            opcPackage.close();
+        }
+
+        return "Upload successful!";
+    }
+
+    private static class MySheetContentsHandler implements XSSFSheetXMLHandler.SheetContentsHandler {
+        private int columnNumber;
+        private Object search;
+        private DataFormatter dataFormatter;
+        private FormulaEvaluator evaluator;
+        private XSSFRow currentRow;
+
+        public MySheetContentsHandler(int columnNumber, Object search) {
+            this.columnNumber = columnNumber;
+            this.search = search;
+            this.dataFormatter = new DataFormatter();
+            this.evaluator = null; // Initialize this based on need
+        }
+
+        @Override
+        public void startRow(int rowNum) {
+            currentRow = null;
+        }
+
+        @Override
+        public void endRow(int rowNum) {
+            // Process the row here, and if it matches the search, hide the row
+            if (currentRow != null) {
+                XSSFRow xssfRow = (XSSFRow) currentRow;
+                Cell cell = currentRow.getCell(columnNumber);
+                if (cell != null) {
+                    String cellValue = getCellValueAsString(cell);
+                    String searchString = String.valueOf(search);
+                    // Compare cell value with the search parameter
+                    if (cellValue.equals(searchString)) {
+                        // Hide the row if it's not the header row (rowNum != 0)
+                        if (rowNum != 0) {
+                            xssfRow.getCTRow().setHidden(true);
+                        }
+                    }
+                }
+            }
+        }
+
+        @Override
+        public void cell(String cellReference, String formattedValue, XSSFComment comment) {
+            if (currentRow == null) {
+                currentRow = new XSSFRow(null);
+            }
+
+            // Process cell data here
+            int columnIndex = (new CellReference(cellReference)).getCol();
+            currentRow.createCell(columnIndex).setCellValue(formattedValue);
+        }
+
+        private String getCellValueAsString(Cell cell) {
+            if (evaluator != null) {
+                CellValue cellValue = evaluator.evaluate(cell);
+                if (cellValue.getCellType() == CellType.NUMERIC) {
+                    return dataFormatter.formatCellValue(cell, evaluator);
+                }
+            }
+            return dataFormatter.formatCellValue(cell);
+        }
+
+        @Override
+        public void headerFooter(String text, boolean isHeader, String tagName) {
+            // Skip header and footer processing
+        }
+    }
+}
